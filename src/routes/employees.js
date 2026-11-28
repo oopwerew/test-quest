@@ -1,4 +1,28 @@
 import { Router } from 'express';
+import { validateEmployeePayload } from '../validators/employee.js';
+
+const EMPLOYEE_SELECT = `
+  SELECT
+    e.id,
+    e.full_name,
+    e.birth_date,
+    e.passport,
+    e.phone,
+    e.address,
+    e.department_id,
+    d.name AS department_name,
+    e.position_id,
+    p.name AS position_name,
+    e.salary,
+    e.hire_date,
+    e.is_fired,
+    e.fired_at,
+    e.created_at,
+    e.updated_at
+  FROM employees e
+  JOIN departments d ON e.department_id = d.id
+  JOIN positions p ON e.position_id = p.id
+`;
 
 /**
  * Экранирует спецсимволы LIKE (% и _) для безопасного подстрочного поиска.
@@ -60,6 +84,30 @@ export function buildEmployeesFilter(query = {}) {
 }
 
 /**
+ * Проверяет существование отдела и должности в БД.
+ * @param {{ query: Function }} dbPool
+ * @param {number} departmentId
+ * @param {number} positionId
+ * @returns {Promise<Record<string, string> | null>}
+ */
+async function checkReferencesExist(dbPool, departmentId, positionId) {
+  const [[deptRows], [posRows]] = await Promise.all([
+    dbPool.query('SELECT id FROM departments WHERE id = ?', [departmentId]),
+    dbPool.query('SELECT id FROM positions WHERE id = ?', [positionId])
+  ]);
+
+  const fields = {};
+  if (deptRows.length === 0) {
+    fields.department_id = 'Указанный отдел не найден';
+  }
+  if (posRows.length === 0) {
+    fields.position_id = 'Указанная должность не найдена';
+  }
+
+  return Object.keys(fields).length > 0 ? fields : null;
+}
+
+/**
  * Создаёт Express-роутер для справочников и сотрудников.
  * @param {{ query: Function }} dbPool
  * @returns {import('express').Router}
@@ -81,32 +129,70 @@ export function createEmployeesRouter(dbPool) {
     try {
       const { whereSql, params } = buildEmployeesFilter(req.query);
       const sql = `
-        SELECT
-          e.id,
-          e.full_name,
-          e.birth_date,
-          e.passport,
-          e.phone,
-          e.address,
-          e.department_id,
-          d.name AS department_name,
-          e.position_id,
-          p.name AS position_name,
-          e.salary,
-          e.hire_date,
-          e.is_fired,
-          e.fired_at,
-          e.created_at,
-          e.updated_at
-        FROM employees e
-        JOIN departments d ON e.department_id = d.id
-        JOIN positions p ON e.position_id = p.id
+        ${EMPLOYEE_SELECT}
         ${whereSql}
         ORDER BY e.is_fired ASC, e.full_name ASC
       `;
       const [employees] = await dbPool.query(sql, params);
       res.json(employees);
     } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/employees', async (req, res, next) => {
+    try {
+      const validation = validateEmployeePayload(req.body);
+      if (!validation.valid) {
+        return res.status(400).json({
+          error: validation.error,
+          fields: validation.fields
+        });
+      }
+
+      const data = validation.data;
+      const missingRefs = await checkReferencesExist(
+        dbPool,
+        data.department_id,
+        data.position_id
+      );
+      if (missingRefs) {
+        return res.status(400).json({
+          error: 'Указанный отдел или должность не существуют',
+          fields: missingRefs
+        });
+      }
+
+      const [insertResult] = await dbPool.query(
+        `INSERT INTO employees
+          (full_name, birth_date, passport, phone, address, department_id, position_id, salary, hire_date)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          data.full_name,
+          data.birth_date,
+          data.passport,
+          data.phone,
+          data.address,
+          data.department_id,
+          data.position_id,
+          data.salary,
+          data.hire_date
+        ]
+      );
+
+      const [rows] = await dbPool.query(
+        `${EMPLOYEE_SELECT} WHERE e.id = ?`,
+        [insertResult.insertId]
+      );
+
+      return res.status(201).json(rows[0]);
+    } catch (error) {
+      if (error?.code === 'ER_DUP_ENTRY' || error?.errno === 1062) {
+        return res.status(409).json({
+          error: 'Сотрудник с таким паспортом уже существует',
+          fields: { passport: 'Паспорт уже зарегистрирован' }
+        });
+      }
       next(error);
     }
   });
