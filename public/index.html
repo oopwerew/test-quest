@@ -32,6 +32,45 @@
     </header>
 
     <main class="content">
+      <section class="filters-bar" aria-label="Поиск и фильтрация сотрудников">
+        <div class="filters-bar__group filters-bar__group--search">
+          <label class="sr-only" for="searchInput">Поиск</label>
+          <input
+            type="search"
+            id="searchInput"
+            class="filter-input"
+            placeholder="Поиск по ФИО, телефону или паспорту..."
+            autocomplete="off"
+          >
+        </div>
+
+        <div class="filters-bar__group">
+          <label class="sr-only" for="departmentFilter">Отдел</label>
+          <select id="departmentFilter" class="filter-select">
+            <option value="">Все отделы</option>
+          </select>
+        </div>
+
+        <div class="filters-bar__group">
+          <label class="sr-only" for="positionFilter">Должность</label>
+          <select id="positionFilter" class="filter-select">
+            <option value="">Все должности</option>
+          </select>
+        </div>
+
+        <div class="filters-bar__group">
+          <label class="sr-only" for="statusFilter">Статус</label>
+          <select id="statusFilter" class="filter-select">
+            <option value="">Все статусы</option>
+            <option value="active">Работают</option>
+            <option value="fired">Уволены</option>
+          </select>
+        </div>
+
+        <button type="button" id="resetFiltersBtn" class="btn-reset" hidden>Сбросить</button>
+        <span class="filters-bar__count num-tabular" id="filterCount"></span>
+      </section>
+
       <div id="statusMessage" class="status-box" role="status" hidden></div>
 
       <div class="table-card" id="tableCard">

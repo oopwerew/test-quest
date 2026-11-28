@@ -6,6 +6,16 @@ document.addEventListener('DOMContentLoaded', () => {
   const statActive = document.getElementById('statActive');
   const statFired = document.getElementById('statFired');
 
+  const searchInput = document.getElementById('searchInput');
+  const departmentFilter = document.getElementById('departmentFilter');
+  const positionFilter = document.getElementById('positionFilter');
+  const statusFilter = document.getElementById('statusFilter');
+  const resetFiltersBtn = document.getElementById('resetFiltersBtn');
+  const filterCount = document.getElementById('filterCount');
+
+  let searchTimer = null;
+  let hasLoadedOverallStats = false;
+
   function formatDate(isoDateStr) {
     if (!isoDateStr) return '—';
     const parts = String(isoDateStr).slice(0, 10).split('-');
@@ -53,6 +63,61 @@ document.addEventListener('DOMContentLoaded', () => {
     statTotal.textContent = total;
     statActive.textContent = active;
     statFired.textContent = fired;
+    hasLoadedOverallStats = true;
+  }
+
+  function getActiveFilters() {
+    return {
+      q: searchInput.value.trim(),
+      department_id: departmentFilter.value,
+      position_id: positionFilter.value,
+      status: statusFilter.value
+    };
+  }
+
+  function hasActiveFilters(filters) {
+    return Boolean(
+      filters.q ||
+      filters.department_id ||
+      filters.position_id ||
+      filters.status
+    );
+  }
+
+  function buildEmployeesUrl(filters) {
+    const params = new URLSearchParams();
+    if (filters.q) params.set('q', filters.q);
+    if (filters.department_id) params.set('department_id', filters.department_id);
+    if (filters.position_id) params.set('position_id', filters.position_id);
+    if (filters.status) params.set('status', filters.status);
+
+    const qs = params.toString();
+    return qs ? `/api/employees?${qs}` : '/api/employees';
+  }
+
+  function populateSelect(selectEl, items) {
+    items.forEach((item) => {
+      const option = document.createElement('option');
+      option.value = String(item.id);
+      option.textContent = item.name;
+      selectEl.appendChild(option);
+    });
+  }
+
+  async function loadMeta() {
+    try {
+      const response = await fetch('/api/meta');
+      if (!response.ok) return;
+      const meta = await response.json();
+      if (Array.isArray(meta.departments)) {
+        populateSelect(departmentFilter, meta.departments);
+      }
+      if (Array.isArray(meta.positions)) {
+        populateSelect(positionFilter, meta.positions);
+      }
+    } catch (err) {
+      console.error('Ошибка загрузки справочников:', err);
+    }
   }
 
   function renderTable(employees) {
@@ -87,21 +152,33 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function loadEmployees() {
+    const filters = getActiveFilters();
+    const filtered = hasActiveFilters(filters);
+    resetFiltersBtn.hidden = !filtered;
+
     showStatus('Загрузка списка сотрудников...', 'loading');
     tableCard.style.display = 'none';
 
     try {
-      const response = await fetch('/api/employees');
+      const response = await fetch(buildEmployeesUrl(filters));
       if (!response.ok) {
         throw new Error(`Ошибка сервера: ${response.status}`);
       }
 
       const employees = await response.json();
 
-      updateStats(employees);
+      if (!filtered || !hasLoadedOverallStats) {
+        updateStats(employees);
+      }
+
+      const count = Array.isArray(employees) ? employees.length : 0;
+      filterCount.textContent = filtered ? `Найдено: ${count}` : `Всего записей: ${count}`;
 
       if (!Array.isArray(employees) || employees.length === 0) {
-        showStatus('В базе данных пока нет сотрудников.', 'empty');
+        const emptyText = filtered
+          ? 'Сотрудники по заданным фильтрам не найдены.'
+          : 'В базе данных пока нет сотрудников.';
+        showStatus(emptyText, 'empty');
         tableCard.style.display = 'none';
         return;
       }
@@ -111,10 +188,30 @@ document.addEventListener('DOMContentLoaded', () => {
       tableCard.style.display = '';
     } catch (err) {
       console.error('Ошибка загрузки сотрудников:', err);
+      filterCount.textContent = '';
       showStatus('Не удалось загрузить данные сотрудников. Проверьте соединение с сервером.', 'error');
       tableCard.style.display = 'none';
     }
   }
 
+  searchInput.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(loadEmployees, 250);
+  });
+
+  departmentFilter.addEventListener('change', loadEmployees);
+  positionFilter.addEventListener('change', loadEmployees);
+  statusFilter.addEventListener('change', loadEmployees);
+
+  resetFiltersBtn.addEventListener('click', () => {
+    clearTimeout(searchTimer);
+    searchInput.value = '';
+    departmentFilter.value = '';
+    positionFilter.value = '';
+    statusFilter.value = '';
+    loadEmployees();
+  });
+
+  loadMeta();
   loadEmployees();
 });
