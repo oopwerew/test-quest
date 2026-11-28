@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { escapeLike, buildEmployeesFilter } from '../src/routes/employees.js';
+import { isValidIsoDate, validateEmployeePayload } from '../src/validators/employee.js';
 import { createApp } from '../src/server.js';
 
 describe('escapeLike', () => {
@@ -145,6 +146,201 @@ describe('API /api/meta и /api/employees', () => {
       } finally {
         console.error = origError;
       }
+    });
+  });
+});
+
+function makeValidPayload(overrides = {}) {
+  return {
+    full_name: 'Новиков Сергей Алексеевич',
+    birth_date: '1992-05-14',
+    passport: '4515 112233',
+    phone: '+7 (916) 555-12-34',
+    address: 'г. Москва, ул. Лесная, д. 10, кв. 5',
+    department_id: 1,
+    position_id: 2,
+    salary: 150000,
+    hire_date: '2024-03-01',
+    ...overrides
+  };
+}
+
+describe('Валидация данных сотрудника', () => {
+  it('пропускает корректные данные и нормализует строки/числа', () => {
+    const res = validateEmployeePayload(
+      makeValidPayload({
+        full_name: '  Новиков Сергей Алексеевич  ',
+        department_id: '1',
+        position_id: '2',
+        salary: '150000.555'
+      })
+    );
+    assert.equal(res.valid, true);
+    assert.equal(res.data.full_name, 'Новиков Сергей Алексеевич');
+    assert.equal(res.data.department_id, 1);
+    assert.equal(res.data.position_id, 2);
+    assert.equal(res.data.salary, 150000.56);
+  });
+
+  it('отклоняет пустой payload и возвращает ошибки по всем обязательным полям', () => {
+    const res = validateEmployeePayload({});
+    assert.equal(res.valid, false);
+    for (const key of [
+      'full_name',
+      'birth_date',
+      'passport',
+      'phone',
+      'address',
+      'department_id',
+      'position_id',
+      'salary',
+      'hire_date'
+    ]) {
+      assert.ok(res.fields[key], `ожидалась ошибка для ${key}`);
+    }
+  });
+
+  it('отклоняет неверный формат паспорта и телефона', () => {
+    const res = validateEmployeePayload(
+      makeValidPayload({
+        passport: '4515112233',
+        phone: '+79165551234'
+      })
+    );
+    assert.equal(res.valid, false);
+    assert.ok(res.fields.passport);
+    assert.ok(res.fields.phone);
+  });
+
+  it('отклоняет некорректные даты и отрицательную/нулевую зарплату', () => {
+    assert.equal(isValidIsoDate('2024-02-30'), false);
+    assert.equal(isValidIsoDate('2024-02-29'), true);
+
+    const res = validateEmployeePayload(
+      makeValidPayload({
+        birth_date: '2024-02-30',
+        hire_date: '01.03.2024',
+        salary: -500
+      })
+    );
+    assert.equal(res.valid, false);
+    assert.ok(res.fields.birth_date);
+    assert.ok(res.fields.hire_date);
+    assert.ok(res.fields.salary);
+  });
+});
+
+describe('POST /api/employees', () => {
+  it('создаёт сотрудника и возвращает 201 с созданной записью', async () => {
+    const payload = makeValidPayload();
+    const createdRow = {
+      id: 42,
+      ...payload,
+      department_name: 'Разработка',
+      position_name: 'Frontend-разработчик',
+      is_fired: 0,
+      fired_at: null
+    };
+
+    const mockPool = {
+      async query(sql) {
+        if (sql.includes('FROM departments WHERE id = ?')) return [[{ id: 1 }]];
+        if (sql.includes('FROM positions WHERE id = ?')) return [[{ id: 2 }]];
+        if (sql.startsWith('INSERT INTO employees')) return [{ insertId: 42 }];
+        if (sql.includes('WHERE e.id = ?')) return [[createdRow]];
+        throw new Error(`Unexpected SQL: ${sql}`);
+      }
+    };
+
+    await withServer(mockPool, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/employees`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      assert.equal(res.status, 201);
+      const data = await res.json();
+      assert.equal(data.id, 42);
+      assert.equal(data.birth_date, '1992-05-14');
+      assert.equal(data.hire_date, '2024-03-01');
+      assert.equal(data.department_name, 'Разработка');
+    });
+  });
+
+  it('возвращает 400 при невалидных масках паспорта/телефона и отрицательной зарплате', async () => {
+    const mockPool = {
+      async query() {
+        throw new Error('БД не должна вызываться при ошибке валидации');
+      }
+    };
+
+    await withServer(mockPool, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/employees`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          makeValidPayload({
+            passport: '1234',
+            phone: '89165551234',
+            salary: -1000
+          })
+        )
+      });
+      assert.equal(res.status, 400);
+      const data = await res.json();
+      assert.ok(data.error);
+      assert.ok(data.fields.passport);
+      assert.ok(data.fields.phone);
+      assert.ok(data.fields.salary);
+    });
+  });
+
+  it('возвращает 400, если отдел или должность не найдены в БД', async () => {
+    const mockPool = {
+      async query(sql) {
+        if (sql.includes('FROM departments WHERE id = ?')) return [[]];
+        if (sql.includes('FROM positions WHERE id = ?')) return [[{ id: 2 }]];
+        throw new Error(`Unexpected SQL: ${sql}`);
+      }
+    };
+
+    await withServer(mockPool, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/employees`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(makeValidPayload({ department_id: 999 }))
+      });
+      assert.equal(res.status, 400);
+      const data = await res.json();
+      assert.ok(data.fields.department_id);
+    });
+  });
+
+  it('возвращает 409 при дубликате паспорта (ER_DUP_ENTRY)', async () => {
+    const mockPool = {
+      async query(sql) {
+        if (sql.includes('FROM departments WHERE id = ?')) return [[{ id: 1 }]];
+        if (sql.includes('FROM positions WHERE id = ?')) return [[{ id: 2 }]];
+        if (sql.startsWith('INSERT INTO employees')) {
+          const err = new Error('Duplicate entry');
+          err.code = 'ER_DUP_ENTRY';
+          err.errno = 1062;
+          throw err;
+        }
+        throw new Error(`Unexpected SQL: ${sql}`);
+      }
+    };
+
+    await withServer(mockPool, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/employees`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(makeValidPayload())
+      });
+      assert.equal(res.status, 409);
+      const data = await res.json();
+      assert.ok(data.error);
+      assert.ok(data.fields.passport);
     });
   });
 });
