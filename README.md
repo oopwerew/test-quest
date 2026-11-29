@@ -29,8 +29,8 @@
 2. Скопировать `.env.example` в `.env` и указать параметры подключения к MySQL (`PORT`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`).
 3. Создать базу данных и загрузить схему с тестовыми данными:
    ```bash
-   mysql -u root -p < db/schema.sql
-   mysql -u root -p < db/seed.sql
+   mysql --default-character-set=utf8mb4 -u root -p < db/schema.sql
+   mysql --default-character-set=utf8mb4 -u root -p < db/seed.sql
    ```
 4. Запустить сервер:
    ```bash

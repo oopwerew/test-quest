@@ -1,3 +1,6 @@
+SET NAMES utf8mb4;
+SET CHARACTER SET utf8mb4;
+
 USE hr_employees;
 
 INSERT INTO departments (name) VALUES
