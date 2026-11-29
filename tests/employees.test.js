@@ -1,8 +1,9 @@
-import { describe, it } from 'node:test';
+import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { escapeLike, buildEmployeesFilter } from '../src/routes/employees.js';
 import { isValidIsoDate, validateEmployeePayload } from '../src/validators/employee.js';
 import { createApp } from '../src/server.js';
+import { pool } from '../src/db.js';
 
 describe('escapeLike', () => {
   it('экранирует спецсимволы LIKE (%, _, \\)', () => {
@@ -341,6 +342,208 @@ describe('POST /api/employees', () => {
       const data = await res.json();
       assert.ok(data.error);
       assert.ok(data.fields.passport);
+    });
+  });
+});
+
+describe('PUT /api/employees/:id и PATCH /api/employees/:id/fire (интеграция с БД)', () => {
+  const createdIds = [];
+
+  async function createTestEmployee(baseUrl, overrides = {}) {
+    const metaRes = await fetch(`${baseUrl}/api/meta`);
+    const meta = await metaRes.json();
+    const departmentId = meta.departments[0].id;
+    const positionId = meta.positions[0].id;
+
+    const payload = makeValidPayload({
+      department_id: departmentId,
+      position_id: positionId,
+      ...overrides
+    });
+
+    const res = await fetch(`${baseUrl}/api/employees`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    assert.equal(res.status, 201);
+    const created = await res.json();
+    createdIds.push(created.id);
+    return { created, meta };
+  }
+
+  after(async () => {
+    try {
+      if (createdIds.length > 0) {
+        const placeholders = createdIds.map(() => '?').join(', ');
+        await pool.query(`DELETE FROM employees WHERE id IN (${placeholders})`, createdIds);
+      }
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it('успешно редактирует активного сотрудника и сохраняет изменения в БД', async () => {
+    await withServer(pool, async (baseUrl) => {
+      const { created, meta } = await createTestEmployee(baseUrl, {
+        full_name: 'Тестов Пётр Иванович',
+        passport: '9901 111111'
+      });
+
+      const nextDeptId = meta.departments[meta.departments.length - 1].id;
+      const nextPosId = meta.positions[meta.positions.length - 1].id;
+
+      const updatedPayload = makeValidPayload({
+        full_name: 'Тестов Пётр Сергеевич',
+        birth_date: '1991-07-20',
+        passport: '9901 111111',
+        phone: '+7 (999) 123-45-67',
+        address: 'г. Казань, ул. Баумана, д. 5',
+        department_id: nextDeptId,
+        position_id: nextPosId,
+        salary: 215000,
+        hire_date: '2024-04-10'
+      });
+
+      const putRes = await fetch(`${baseUrl}/api/employees/${created.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updatedPayload)
+      });
+      assert.equal(putRes.status, 200);
+      const updated = await putRes.json();
+      assert.equal(updated.full_name, 'Тестов Пётр Сергеевич');
+      assert.equal(updated.phone, '+7 (999) 123-45-67');
+      assert.equal(updated.salary, 215000);
+      assert.equal(updated.birth_date, '1991-07-20');
+      assert.equal(updated.hire_date, '2024-04-10');
+
+      const listRes = await fetch(`${baseUrl}/api/employees?q=${encodeURIComponent('9901 111111')}`);
+      assert.equal(listRes.status, 200);
+      const list = await listRes.json();
+      assert.equal(list.length, 1);
+      assert.equal(list[0].full_name, 'Тестов Пётр Сергеевич');
+      assert.equal(list[0].address, 'г. Казань, ул. Баумана, д. 5');
+      assert.equal(list[0].department_id, nextDeptId);
+      assert.equal(list[0].position_id, nextPosId);
+    });
+  });
+
+  it('возвращает 400 при невалидных полях, 404 при несуществующем id и 409 при дубликате паспорта', async () => {
+    await withServer(pool, async (baseUrl) => {
+      const { created: emp1 } = await createTestEmployee(baseUrl, {
+        full_name: 'Тестова Анна Сергеевна',
+        passport: '9902 222222'
+      });
+      const { created: emp2 } = await createTestEmployee(baseUrl, {
+        full_name: 'Тестов Олег Николаевич',
+        passport: '9903 333333'
+      });
+
+      const badRes = await fetch(`${baseUrl}/api/employees/${emp1.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          makeValidPayload({
+            passport: 'bad',
+            phone: '89990001122',
+            salary: 0
+          })
+        )
+      });
+      assert.equal(badRes.status, 400);
+      const badBody = await badRes.json();
+      assert.ok(badBody.fields.passport);
+      assert.ok(badBody.fields.phone);
+      assert.ok(badBody.fields.salary);
+
+      const notFoundRes = await fetch(`${baseUrl}/api/employees/99999999`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(makeValidPayload({ passport: '9904 444444' }))
+      });
+      assert.equal(notFoundRes.status, 404);
+
+      const dupRes = await fetch(`${baseUrl}/api/employees/${emp1.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          makeValidPayload({
+            department_id: emp1.department_id,
+            position_id: emp1.position_id,
+            passport: emp2.passport
+          })
+        )
+      });
+      assert.equal(dupRes.status, 409);
+      const dupBody = await dupRes.json();
+      assert.ok(dupBody.fields.passport);
+    });
+  });
+
+  it('увольняет сотрудника без удаления из БД, блокирует правку уволенного (409) и отклоняет повторное увольнение (409)', async () => {
+    await withServer(pool, async (baseUrl) => {
+      const { created } = await createTestEmployee(baseUrl, {
+        full_name: 'Увольняемый Игорь Викторович',
+        passport: '9905 555555'
+      });
+
+      const fireRes = await fetch(`${baseUrl}/api/employees/${created.id}/fire`, {
+        method: 'PATCH'
+      });
+      assert.equal(fireRes.status, 200);
+      const fired = await fireRes.json();
+      assert.equal(Number(fired.is_fired), 1);
+      assert.ok(fired.fired_at, 'ожидается непустой fired_at');
+
+      // Запись не удалена из БД и возвращается в GET /api/employees
+      const listRes = await fetch(`${baseUrl}/api/employees?q=${encodeURIComponent('9905 555555')}`);
+      assert.equal(listRes.status, 200);
+      const list = await listRes.json();
+      assert.equal(list.length, 1);
+      assert.equal(Number(list[0].is_fired), 1);
+      assert.ok(list[0].fired_at);
+
+      // Критичный сценарий по ТЗ: попытка редактировать уволенного -> 409
+      const editFiredRes = await fetch(`${baseUrl}/api/employees/${created.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          makeValidPayload({
+            full_name: 'Попытка Изменить Уволенного',
+            passport: '9905 555555',
+            department_id: created.department_id,
+            position_id: created.position_id,
+            salary: 999999
+          })
+        )
+      });
+      assert.equal(editFiredRes.status, 409);
+      const editFiredBody = await editFiredRes.json();
+      assert.equal(editFiredBody.error, 'Редактирование уволенного сотрудника запрещено');
+
+      // Данные в БД не изменились
+      const afterCheckRes = await fetch(`${baseUrl}/api/employees?q=${encodeURIComponent('9905 555555')}`);
+      const afterCheck = await afterCheckRes.json();
+      assert.equal(afterCheck[0].full_name, 'Увольняемый Игорь Викторович');
+      assert.equal(afterCheck[0].salary, created.salary);
+
+      // Повторное увольнение -> 409
+      const refireRes = await fetch(`${baseUrl}/api/employees/${created.id}/fire`, {
+        method: 'PATCH'
+      });
+      assert.equal(refireRes.status, 409);
+
+      // Увольнение несуществующего сотрудника -> 404, некорректный id -> 400
+      const notFoundFire = await fetch(`${baseUrl}/api/employees/99999999/fire`, {
+        method: 'PATCH'
+      });
+      assert.equal(notFoundFire.status, 404);
+
+      const badIdFire = await fetch(`${baseUrl}/api/employees/abc/fire`, {
+        method: 'PATCH'
+      });
+      assert.equal(badIdFire.status, 400);
     });
   });
 });
