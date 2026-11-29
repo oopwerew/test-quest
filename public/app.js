@@ -12,9 +12,24 @@ document.addEventListener('DOMContentLoaded', () => {
   const statusFilter = document.getElementById('statusFilter');
   const resetFiltersBtn = document.getElementById('resetFiltersBtn');
   const filterCount = document.getElementById('filterCount');
+  const addEmployeeBtn = document.getElementById('addEmployeeBtn');
+
+  const employeeModal = document.getElementById('employeeModal');
+  const employeeModalTitle = document.getElementById('employeeModalTitle');
+  const closeModalBtn = document.getElementById('closeModalBtn');
+  const cancelModalBtn = document.getElementById('cancelModalBtn');
+  const employeeForm = document.getElementById('employeeForm');
+  const formError = document.getElementById('formError');
+  const saveEmployeeBtn = document.getElementById('saveEmployeeBtn');
+
+  const fieldPassport = document.getElementById('fieldPassport');
+  const fieldPhone = document.getElementById('fieldPhone');
+  const fieldDepartmentId = document.getElementById('fieldDepartmentId');
+  const fieldPositionId = document.getElementById('fieldPositionId');
 
   let searchTimer = null;
   let hasLoadedOverallStats = false;
+  let editingEmployeeId = null;
 
   function formatDate(isoDateStr) {
     if (!isoDateStr) return '—';
@@ -44,6 +59,82 @@ document.addEventListener('DOMContentLoaded', () => {
       .replace(/'/g, '&#039;');
   }
 
+  function formatPassportMask(value) {
+    const digits = String(value).replace(/\D/g, '').slice(0, 10);
+    if (digits.length <= 4) return digits;
+    return `${digits.slice(0, 4)} ${digits.slice(4)}`;
+  }
+
+  function formatPhoneMask(value) {
+    const raw = String(value);
+    if (!raw || raw === '+' || raw === '+7' || raw === '+7 ') {
+      return '';
+    }
+    if (raw === '+7 (') {
+      return '+7 (';
+    }
+
+    let digits = raw.replace(/\D/g, '');
+    if (!digits) return '';
+    if (digits === '7' || digits === '8') {
+      return '+7 (';
+    }
+    if (digits.length === 12 && digits[0] === '7' && (digits[1] === '7' || digits[1] === '8')) {
+      digits = digits.slice(2);
+    } else if (digits[0] === '7' || digits[0] === '8') {
+      digits = digits.slice(1);
+    }
+    digits = digits.slice(0, 10);
+    if (!digits) return '';
+
+    let formatted = `+7 (${digits.slice(0, 3)}`;
+    if (digits.length > 3) formatted += `) ${digits.slice(3, 6)}`;
+    if (digits.length > 6) formatted += `-${digits.slice(6, 8)}`;
+    if (digits.length > 8) formatted += `-${digits.slice(8, 10)}`;
+    return formatted;
+  }
+
+  function applyPassportInputMask() {
+    const pos = fieldPassport.selectionStart ?? fieldPassport.value.length;
+    const digitsBeforeCursor = fieldPassport.value.slice(0, pos).replace(/\D/g, '').length;
+    const formatted = formatPassportMask(fieldPassport.value);
+    fieldPassport.value = formatted;
+
+    let cursorPos = 0;
+    let seenDigits = 0;
+    while (cursorPos < formatted.length && seenDigits < digitsBeforeCursor) {
+      if (/\d/.test(formatted[cursorPos])) {
+        seenDigits += 1;
+      }
+      cursorPos += 1;
+    }
+    fieldPassport.setSelectionRange(cursorPos, cursorPos);
+  }
+
+  function applyPhoneInputMask() {
+    const raw = fieldPhone.value;
+    const pos = fieldPhone.selectionStart ?? raw.length;
+    const isAtEnd = pos >= raw.length;
+    const formatted = formatPhoneMask(raw);
+    fieldPhone.value = formatted;
+
+    if (isAtEnd) {
+      fieldPhone.setSelectionRange(formatted.length, formatted.length);
+      return;
+    }
+
+    const digitsBeforeCursor = raw.slice(0, pos).replace(/\D/g, '').length;
+    let cursorPos = 0;
+    let seenDigits = 0;
+    while (cursorPos < formatted.length && seenDigits < digitsBeforeCursor) {
+      if (/\d/.test(formatted[cursorPos])) {
+        seenDigits += 1;
+      }
+      cursorPos += 1;
+    }
+    fieldPhone.setSelectionRange(Math.max(cursorPos, formatted ? 4 : 0), Math.max(cursorPos, formatted ? 4 : 0));
+  }
+
   function showStatus(text, type = 'loading') {
     statusMessage.textContent = text;
     statusMessage.className = `status-box status-box--${type}`;
@@ -64,6 +155,19 @@ document.addEventListener('DOMContentLoaded', () => {
     statActive.textContent = active;
     statFired.textContent = fired;
     hasLoadedOverallStats = true;
+  }
+
+  async function refreshOverallStats() {
+    try {
+      const response = await fetch('/api/employees');
+      if (!response.ok) return;
+      const employees = await response.json();
+      if (Array.isArray(employees)) {
+        updateStats(employees);
+      }
+    } catch (err) {
+      console.error('Ошибка обновления статистики:', err);
+    }
   }
 
   function getActiveFilters() {
@@ -111,12 +215,147 @@ document.addEventListener('DOMContentLoaded', () => {
       const meta = await response.json();
       if (Array.isArray(meta.departments)) {
         populateSelect(departmentFilter, meta.departments);
+        populateSelect(fieldDepartmentId, meta.departments);
       }
       if (Array.isArray(meta.positions)) {
         populateSelect(positionFilter, meta.positions);
+        populateSelect(fieldPositionId, meta.positions);
       }
     } catch (err) {
       console.error('Ошибка загрузки справочников:', err);
+    }
+  }
+
+  function clearFormErrors() {
+    formError.hidden = true;
+    formError.textContent = '';
+
+    employeeForm.querySelectorAll('.form-control.is-invalid').forEach((el) => {
+      el.classList.remove('is-invalid');
+    });
+    employeeForm.querySelectorAll('.field-error').forEach((el) => {
+      el.textContent = '';
+    });
+  }
+
+  function clearFieldError(name) {
+    const input = employeeForm.elements.namedItem(name);
+    if (input instanceof HTMLElement) {
+      input.classList.remove('is-invalid');
+    }
+    const errEl = employeeForm.querySelector(`.field-error[data-error-for="${name}"]`);
+    if (errEl) {
+      errEl.textContent = '';
+    }
+  }
+
+  function showFormErrors(message, fields) {
+    if (message) {
+      formError.textContent = message;
+      formError.hidden = false;
+    }
+
+    if (fields && typeof fields === 'object') {
+      Object.entries(fields).forEach(([name, text]) => {
+        const input = employeeForm.elements.namedItem(name);
+        if (input instanceof HTMLElement) {
+          input.classList.add('is-invalid');
+        }
+        const errEl = employeeForm.querySelector(`.field-error[data-error-for="${name}"]`);
+        if (errEl) {
+          errEl.textContent = text;
+        }
+      });
+    }
+  }
+
+  function fillFormFromEmployee(employee) {
+    employeeForm.elements.full_name.value = employee.full_name || '';
+    employeeForm.elements.birth_date.value = String(employee.birth_date || '').slice(0, 10);
+    employeeForm.elements.hire_date.value = String(employee.hire_date || '').slice(0, 10);
+    employeeForm.elements.passport.value = formatPassportMask(employee.passport || '');
+    employeeForm.elements.phone.value = formatPhoneMask(employee.phone || '');
+    employeeForm.elements.address.value = employee.address || '';
+    employeeForm.elements.department_id.value = employee.department_id ? String(employee.department_id) : '';
+    employeeForm.elements.position_id.value = employee.position_id ? String(employee.position_id) : '';
+    employeeForm.elements.salary.value = employee.salary !== undefined && employee.salary !== null ? String(employee.salary) : '';
+  }
+
+  function openEmployeeModal(employee = null) {
+    clearFormErrors();
+    employeeForm.reset();
+
+    if (employee) {
+      editingEmployeeId = employee.id;
+      employeeModalTitle.textContent = 'Редактирование сотрудника';
+      fillFormFromEmployee(employee);
+    } else {
+      editingEmployeeId = null;
+      employeeModalTitle.textContent = 'Новый сотрудник';
+    }
+
+    employeeModal.hidden = false;
+    employeeForm.elements.full_name.focus();
+  }
+
+  function closeEmployeeModal() {
+    employeeModal.hidden = true;
+    editingEmployeeId = null;
+    employeeForm.reset();
+    clearFormErrors();
+  }
+
+  function readEmployeePayload() {
+    return {
+      full_name: employeeForm.elements.full_name.value.trim(),
+      birth_date: employeeForm.elements.birth_date.value,
+      passport: employeeForm.elements.passport.value.trim(),
+      phone: employeeForm.elements.phone.value.trim(),
+      address: employeeForm.elements.address.value.trim(),
+      department_id: employeeForm.elements.department_id.value,
+      position_id: employeeForm.elements.position_id.value,
+      salary: employeeForm.elements.salary.value,
+      hire_date: employeeForm.elements.hire_date.value
+    };
+  }
+
+  async function handleFormSubmit(event) {
+    event.preventDefault();
+    clearFormErrors();
+
+    const payload = readEmployeePayload();
+    const isEdit = editingEmployeeId !== null;
+    const url = isEdit ? `/api/employees/${editingEmployeeId}` : '/api/employees';
+    const method = isEdit ? 'PUT' : 'POST';
+
+    saveEmployeeBtn.disabled = true;
+    saveEmployeeBtn.textContent = 'Сохранение...';
+
+    try {
+      const response = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        showFormErrors(data.error || 'Ошибка сохранения', data.fields);
+        return;
+      }
+
+      const filtersActive = hasActiveFilters(getActiveFilters());
+      closeEmployeeModal();
+      await loadEmployees();
+      if (filtersActive) {
+        await refreshOverallStats();
+      }
+    } catch (err) {
+      console.error('Ошибка сохранения сотрудника:', err);
+      showFormErrors('Ошибка сохранения. Проверьте соединение с сервером.');
+    } finally {
+      saveEmployeeBtn.disabled = false;
+      saveEmployeeBtn.textContent = 'Сохранить';
     }
   }
 
@@ -211,6 +450,34 @@ document.addEventListener('DOMContentLoaded', () => {
     statusFilter.value = '';
     loadEmployees();
   });
+
+  addEmployeeBtn.addEventListener('click', () => openEmployeeModal(null));
+  closeModalBtn.addEventListener('click', closeEmployeeModal);
+  cancelModalBtn.addEventListener('click', closeEmployeeModal);
+  employeeModal.addEventListener('click', (event) => {
+    if (event.target instanceof HTMLElement && event.target.dataset.closeModal === 'true') {
+      closeEmployeeModal();
+    }
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !employeeModal.hidden) {
+      closeEmployeeModal();
+    }
+  });
+
+  fieldPassport.addEventListener('input', applyPassportInputMask);
+  fieldPhone.addEventListener('input', applyPhoneInputMask);
+  employeeForm.addEventListener('input', (event) => {
+    if (event.target instanceof HTMLElement && event.target.getAttribute('name')) {
+      clearFieldError(event.target.getAttribute('name'));
+    }
+  });
+  employeeForm.addEventListener('change', (event) => {
+    if (event.target instanceof HTMLElement && event.target.getAttribute('name')) {
+      clearFieldError(event.target.getAttribute('name'));
+    }
+  });
+  employeeForm.addEventListener('submit', handleFormSubmit);
 
   loadMeta();
   loadEmployees();

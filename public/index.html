@@ -69,6 +69,7 @@
 
         <button type="button" id="resetFiltersBtn" class="btn-reset" hidden>Сбросить</button>
         <span class="filters-bar__count num-tabular" id="filterCount"></span>
+        <button type="button" id="addEmployeeBtn" class="btn-primary">Добавить сотрудника</button>
       </section>
 
       <div id="statusMessage" class="status-box" role="status" hidden></div>
@@ -95,6 +96,85 @@
         </div>
       </div>
     </main>
+  </div>
+
+  <div id="employeeModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="employeeModalTitle" hidden>
+    <div class="modal__backdrop" data-close-modal="true"></div>
+    <div class="modal__dialog">
+      <div class="modal__header">
+        <h2 id="employeeModalTitle" class="modal__title">Новый сотрудник</h2>
+        <button type="button" id="closeModalBtn" class="modal__close" aria-label="Закрыть">&times;</button>
+      </div>
+
+      <form id="employeeForm" class="employee-form" novalidate>
+        <div id="formError" class="form-error" role="alert" hidden></div>
+
+        <div class="form-grid">
+          <div class="form-field form-field--full">
+            <label class="form-label" for="fieldFullName">ФИО</label>
+            <input type="text" id="fieldFullName" name="full_name" class="form-control" maxlength="150" required>
+            <span class="field-error" data-error-for="full_name"></span>
+          </div>
+
+          <div class="form-field">
+            <label class="form-label" for="fieldBirthDate">Дата рождения</label>
+            <input type="date" id="fieldBirthDate" name="birth_date" class="form-control num-tabular" required>
+            <span class="field-error" data-error-for="birth_date"></span>
+          </div>
+
+          <div class="form-field">
+            <label class="form-label" for="fieldHireDate">Дата принятия на работу</label>
+            <input type="date" id="fieldHireDate" name="hire_date" class="form-control num-tabular" required>
+            <span class="field-error" data-error-for="hire_date"></span>
+          </div>
+
+          <div class="form-field">
+            <label class="form-label" for="fieldPassport">Серия и номер паспорта</label>
+            <input type="text" id="fieldPassport" name="passport" class="form-control num-tabular" placeholder="0000 000000" maxlength="11" inputmode="numeric" required>
+            <span class="field-error" data-error-for="passport"></span>
+          </div>
+
+          <div class="form-field">
+            <label class="form-label" for="fieldPhone">Контактный телефон</label>
+            <input type="tel" id="fieldPhone" name="phone" class="form-control num-tabular" placeholder="+7 (000) 000-00-00" maxlength="18" inputmode="tel" required>
+            <span class="field-error" data-error-for="phone"></span>
+          </div>
+
+          <div class="form-field form-field--full">
+            <label class="form-label" for="fieldAddress">Адрес проживания</label>
+            <input type="text" id="fieldAddress" name="address" class="form-control" maxlength="255" required>
+            <span class="field-error" data-error-for="address"></span>
+          </div>
+
+          <div class="form-field">
+            <label class="form-label" for="fieldDepartmentId">Отдел</label>
+            <select id="fieldDepartmentId" name="department_id" class="form-control" required>
+              <option value="">Выберите отдел</option>
+            </select>
+            <span class="field-error" data-error-for="department_id"></span>
+          </div>
+
+          <div class="form-field">
+            <label class="form-label" for="fieldPositionId">Должность</label>
+            <select id="fieldPositionId" name="position_id" class="form-control" required>
+              <option value="">Выберите должность</option>
+            </select>
+            <span class="field-error" data-error-for="position_id"></span>
+          </div>
+
+          <div class="form-field">
+            <label class="form-label" for="fieldSalary">Размер зарплаты</label>
+            <input type="number" id="fieldSalary" name="salary" class="form-control num-tabular" min="1" step="0.01" required>
+            <span class="field-error" data-error-for="salary"></span>
+          </div>
+        </div>
+
+        <div class="modal__footer">
+          <button type="button" id="cancelModalBtn" class="btn-secondary">Отмена</button>
+          <button type="submit" id="saveEmployeeBtn" class="btn-primary">Сохранить</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <script src="app.js" defer></script>
