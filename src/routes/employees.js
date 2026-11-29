@@ -108,6 +108,37 @@ async function checkReferencesExist(dbPool, departmentId, positionId) {
 }
 
 /**
+ * Возвращает базовый статус сотрудника по id или null, если он не найден.
+ * @param {{ query: Function }} dbPool
+ * @param {number} id
+ * @returns {Promise<{ id: number, is_fired: number } | null>}
+ */
+async function findEmployeeStatus(dbPool, id) {
+  const [rows] = await dbPool.query('SELECT id, is_fired FROM employees WHERE id = ?', [id]);
+  return rows.length > 0 ? rows[0] : null;
+}
+
+/**
+ * Возвращает полную карточку сотрудника по id.
+ * @param {{ query: Function }} dbPool
+ * @param {number} id
+ * @returns {Promise<Record<string, unknown> | null>}
+ */
+async function getEmployeeById(dbPool, id) {
+  const [rows] = await dbPool.query(`${EMPLOYEE_SELECT} WHERE e.id = ?`, [id]);
+  return rows.length > 0 ? rows[0] : null;
+}
+
+/**
+ * Проверяет, связана ли ошибка MySQL с дубликатом уникального поля.
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+function isDuplicateEntryError(error) {
+  return error?.code === 'ER_DUP_ENTRY' || error?.errno === 1062;
+}
+
+/**
  * Создаёт Express-роутер для справочников и сотрудников.
  * @param {{ query: Function }} dbPool
  * @returns {import('express').Router}
@@ -180,19 +211,119 @@ export function createEmployeesRouter(dbPool) {
         ]
       );
 
-      const [rows] = await dbPool.query(
-        `${EMPLOYEE_SELECT} WHERE e.id = ?`,
-        [insertResult.insertId]
-      );
-
-      return res.status(201).json(rows[0]);
+      const employee = await getEmployeeById(dbPool, insertResult.insertId);
+      return res.status(201).json(employee);
     } catch (error) {
-      if (error?.code === 'ER_DUP_ENTRY' || error?.errno === 1062) {
+      if (isDuplicateEntryError(error)) {
         return res.status(409).json({
           error: 'Сотрудник с таким паспортом уже существует',
           fields: { passport: 'Паспорт уже зарегистрирован' }
         });
       }
+      next(error);
+    }
+  });
+
+  router.put('/employees/:id', async (req, res, next) => {
+    try {
+      const id = parsePositiveInt(req.params.id);
+      if (id === null) {
+        return res.status(400).json({ error: 'Некорректный идентификатор сотрудника' });
+      }
+
+      const existing = await findEmployeeStatus(dbPool, id);
+      if (!existing) {
+        return res.status(404).json({ error: 'Сотрудник не найден' });
+      }
+
+      if (Number(existing.is_fired) === 1) {
+        return res.status(409).json({ error: 'Редактирование уволенного сотрудника запрещено' });
+      }
+
+      const validation = validateEmployeePayload(req.body);
+      if (!validation.valid) {
+        return res.status(400).json({
+          error: validation.error,
+          fields: validation.fields
+        });
+      }
+
+      const data = validation.data;
+      const missingRefs = await checkReferencesExist(
+        dbPool,
+        data.department_id,
+        data.position_id
+      );
+      if (missingRefs) {
+        return res.status(400).json({
+          error: 'Указанный отдел или должность не существуют',
+          fields: missingRefs
+        });
+      }
+
+      await dbPool.query(
+        `UPDATE employees
+         SET full_name = ?,
+             birth_date = ?,
+             passport = ?,
+             phone = ?,
+             address = ?,
+             department_id = ?,
+             position_id = ?,
+             salary = ?,
+             hire_date = ?
+         WHERE id = ?`,
+        [
+          data.full_name,
+          data.birth_date,
+          data.passport,
+          data.phone,
+          data.address,
+          data.department_id,
+          data.position_id,
+          data.salary,
+          data.hire_date,
+          id
+        ]
+      );
+
+      const updated = await getEmployeeById(dbPool, id);
+      return res.status(200).json(updated);
+    } catch (error) {
+      if (isDuplicateEntryError(error)) {
+        return res.status(409).json({
+          error: 'Сотрудник с таким паспортом уже существует',
+          fields: { passport: 'Паспорт уже зарегистрирован' }
+        });
+      }
+      next(error);
+    }
+  });
+
+  router.patch('/employees/:id/fire', async (req, res, next) => {
+    try {
+      const id = parsePositiveInt(req.params.id);
+      if (id === null) {
+        return res.status(400).json({ error: 'Некорректный идентификатор сотрудника' });
+      }
+
+      const existing = await findEmployeeStatus(dbPool, id);
+      if (!existing) {
+        return res.status(404).json({ error: 'Сотрудник не найден' });
+      }
+
+      if (Number(existing.is_fired) === 1) {
+        return res.status(409).json({ error: 'Сотрудник уже уволен' });
+      }
+
+      await dbPool.query(
+        'UPDATE employees SET is_fired = 1, fired_at = NOW() WHERE id = ?',
+        [id]
+      );
+
+      const updated = await getEmployeeById(dbPool, id);
+      return res.status(200).json(updated);
+    } catch (error) {
       next(error);
     }
   });
