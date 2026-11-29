@@ -213,6 +213,57 @@ body {
   white-space: nowrap;
 }
 
+.cell-actions {
+  white-space: nowrap;
+}
+
+.actions-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-action {
+  height: 28px;
+  padding: 0 9px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-main);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-darker);
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.btn-action:hover:not(:disabled) {
+  background-color: var(--bg-muted);
+}
+
+.btn-action--fire {
+  color: var(--color-error);
+  border-color: var(--border-error);
+  background-color: var(--bg-surface);
+}
+
+.btn-action--fire:hover:not(:disabled) {
+  background-color: var(--bg-error-subtle);
+}
+
+.btn-action:disabled {
+  color: var(--text-muted);
+  background-color: var(--bg-muted);
+  border-color: var(--border-color);
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.action-muted {
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 /* Badges */
 .badge {
   display: inline-block;
@@ -519,6 +570,41 @@ body {
   margin-top: 18px;
   padding-top: 14px;
   border-top: 1px solid var(--border-color);
+}
+
+.modal__dialog--sm {
+  max-width: 440px;
+}
+
+.confirm-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-main);
+}
+
+.btn-danger {
+  height: 36px;
+  padding: 0 14px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: #ffffff;
+  background-color: var(--color-error);
+  border: 1px solid var(--color-error);
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background-color: #a40e26;
+  border-color: #a40e26;
+}
+
+.btn-danger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 /* Mobile responsive adjustments */

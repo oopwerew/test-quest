@@ -27,9 +27,18 @@ document.addEventListener('DOMContentLoaded', () => {
   const fieldDepartmentId = document.getElementById('fieldDepartmentId');
   const fieldPositionId = document.getElementById('fieldPositionId');
 
+  const fireConfirmModal = document.getElementById('fireConfirmModal');
+  const closeFireModalBtn = document.getElementById('closeFireModalBtn');
+  const cancelFireBtn = document.getElementById('cancelFireBtn');
+  const confirmFireBtn = document.getElementById('confirmFireBtn');
+  const fireEmployeeName = document.getElementById('fireEmployeeName');
+  const fireConfirmError = document.getElementById('fireConfirmError');
+
   let searchTimer = null;
   let hasLoadedOverallStats = false;
   let editingEmployeeId = null;
+  let firingEmployeeId = null;
+  let employeesById = new Map();
 
   function formatDate(isoDateStr) {
     if (!isoDateStr) return '—';
@@ -282,12 +291,16 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function openEmployeeModal(employee = null) {
+    if (employee && Number(employee.is_fired) === 1) {
+      return;
+    }
+
     clearFormErrors();
     employeeForm.reset();
 
     if (employee) {
       editingEmployeeId = employee.id;
-      employeeModalTitle.textContent = 'Редактирование сотрудника';
+      employeeModalTitle.textContent = 'Редактировать сотрудника';
       fillFormFromEmployee(employee);
     } else {
       editingEmployeeId = null;
@@ -303,6 +316,64 @@ document.addEventListener('DOMContentLoaded', () => {
     editingEmployeeId = null;
     employeeForm.reset();
     clearFormErrors();
+  }
+
+  function openFireModal(employee) {
+    if (!employee || Number(employee.is_fired) === 1) {
+      return;
+    }
+    firingEmployeeId = employee.id;
+    fireEmployeeName.textContent = employee.full_name || '';
+    fireConfirmError.hidden = true;
+    fireConfirmError.textContent = '';
+    fireConfirmModal.hidden = false;
+    confirmFireBtn.focus();
+  }
+
+  function closeFireModal() {
+    fireConfirmModal.hidden = true;
+    firingEmployeeId = null;
+    fireEmployeeName.textContent = '';
+    fireConfirmError.hidden = true;
+    fireConfirmError.textContent = '';
+  }
+
+  async function handleFireConfirm() {
+    if (firingEmployeeId === null) {
+      return;
+    }
+
+    fireConfirmError.hidden = true;
+    fireConfirmError.textContent = '';
+    confirmFireBtn.disabled = true;
+    confirmFireBtn.textContent = 'Сохранение...';
+
+    try {
+      const response = await fetch(`/api/employees/${firingEmployeeId}/fire`, {
+        method: 'PATCH'
+      });
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        fireConfirmError.textContent = data.error || 'Ошибка увольнения';
+        fireConfirmError.hidden = false;
+        return;
+      }
+
+      const filtersActive = hasActiveFilters(getActiveFilters());
+      closeFireModal();
+      await loadEmployees();
+      if (filtersActive) {
+        await refreshOverallStats();
+      }
+    } catch (err) {
+      console.error('Ошибка увольнения сотрудника:', err);
+      fireConfirmError.textContent = 'Ошибка сохранения. Проверьте соединение с сервером.';
+      fireConfirmError.hidden = false;
+    } finally {
+      confirmFireBtn.disabled = false;
+      confirmFireBtn.textContent = 'Уволить';
+    }
   }
 
   function readEmployeePayload() {
@@ -361,13 +432,31 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function renderTable(employees) {
     tbody.innerHTML = '';
+    employeesById = new Map();
 
     employees.forEach((emp) => {
+      const empId = Number(emp.id);
+      employeesById.set(empId, emp);
+
       const isFired = Number(emp.is_fired) === 1;
       const tr = document.createElement('tr');
       if (isFired) {
         tr.className = 'row-fired';
       }
+
+      const actionsHtml = isFired
+        ? `
+          <div class="actions-group">
+            <button type="button" class="btn-action" disabled title="Редактирование уволенного сотрудника заблокировано">Редактировать</button>
+            <span class="action-muted">—</span>
+          </div>
+        `
+        : `
+          <div class="actions-group">
+            <button type="button" class="btn-action" data-action="edit" data-id="${empId}">Редактировать</button>
+            <button type="button" class="btn-action btn-action--fire" data-action="fire" data-id="${empId}">Уволить</button>
+          </div>
+        `;
 
       tr.innerHTML = `
         <td class="cell-name">${escapeHtml(emp.full_name)}</td>
@@ -384,6 +473,7 @@ document.addEventListener('DOMContentLoaded', () => {
             ${isFired ? 'Уволен' : 'Работает'}
           </span>
         </td>
+        <td class="cell-actions">${actionsHtml}</td>
       `;
 
       tbody.appendChild(tr);
@@ -459,9 +549,37 @@ document.addEventListener('DOMContentLoaded', () => {
       closeEmployeeModal();
     }
   });
+
+  closeFireModalBtn.addEventListener('click', closeFireModal);
+  cancelFireBtn.addEventListener('click', closeFireModal);
+  confirmFireBtn.addEventListener('click', handleFireConfirm);
+  fireConfirmModal.addEventListener('click', (event) => {
+    if (event.target instanceof HTMLElement && event.target.dataset.closeFireModal === 'true') {
+      closeFireModal();
+    }
+  });
+
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !employeeModal.hidden) {
+    if (event.key !== 'Escape') return;
+    if (!fireConfirmModal.hidden) {
+      closeFireModal();
+    } else if (!employeeModal.hidden) {
       closeEmployeeModal();
+    }
+  });
+
+  tbody.addEventListener('click', (event) => {
+    if (!(event.target instanceof Element)) return;
+    const button = event.target.closest('button[data-action]');
+    if (!(button instanceof HTMLButtonElement) || button.disabled) return;
+
+    const emp = employeesById.get(Number(button.dataset.id));
+    if (!emp || Number(emp.is_fired) === 1) return;
+
+    if (button.dataset.action === 'edit') {
+      openEmployeeModal(emp);
+    } else if (button.dataset.action === 'fire') {
+      openFireModal(emp);
     }
   });
 
